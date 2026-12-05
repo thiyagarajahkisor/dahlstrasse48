@@ -271,3 +271,73 @@ a.unit{color:inherit;text-decoration:none}
   .rows .clamp{font-size:14.5px}
 }
 .unit .f b.danger{color:var(--danger)}
+/* Stufe 3: einfachere Führung, Haus und Technik, Kontakte */
+.nav-sep{height:1px;background:var(--line);margin:10px 12px}
+.foot-b{display:flex;gap:8px}
+.foot-b .btn{flex:1}
+.foot-b svg{width:16px;height:16px}
+.menu.gross a{align-items:center}
+.menu.gross a > span{display:flex;flex-direction:column}
+.menu.gross small{color:var(--muted);font-weight:400;font-size:13.5px}
+.hilfe{margin:0 0 14px;padding-left:20px;color:var(--muted)}
+.hilfe li{margin:8px 0}
+.hilfe b{color:var(--text);font-weight:600}
+.welcome{border-color:var(--accent);background:linear-gradient(0deg,var(--surface),var(--accent-soft));margin-bottom:16px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--faint);flex:none}
+.dot.danger{background:var(--danger)} .dot.warn{background:var(--warn)} .dot.ok{background:var(--ok)} .dot.info{background:var(--accent)}
+.ampel{border-width:1px}
+.ampel.rot{border-color:#5a2f2c} .ampel.gelb{border-color:#55432a} .ampel.gruen{border-color:#2a4a37}
+.ampel-h{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.ampel-h .dot{width:14px;height:14px}
+.ampel-h h2{font-size:19px}
+.att-l li{padding:0}
+.att{display:flex;align-items:center;gap:14px;width:100%;padding:13px 0}
+.att .main{display:flex;flex-direction:column}
+.att .t{font-weight:500}
+.att .m{color:var(--muted);font-size:14px;margin-top:2px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.att .main{min-width:0;flex:1}
+.att svg,.row-link > svg:last-child{width:18px;height:18px;color:var(--faint);flex:none}
+.att:hover .t{color:var(--accent)}
+.tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:16px;margin-top:16px}
+.tiles .stat .v{font-size:24px}
+.row-link{display:flex;align-items:center;gap:14px}
+.row-link > svg:first-child{width:24px;height:24px;color:var(--accent);flex:none}
+.row-link .main{flex:1;display:flex;flex-direction:column}
+.row-link small{color:var(--muted);font-size:14px}
+.acts-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+details.erl{margin-top:16px}
+details.erl summary{cursor:pointer;color:var(--muted);font-size:14.5px;padding:6px 0}
+details.erl[open] summary{margin-bottom:6px}
+.satz{font-size:16px;line-height:1.55}
+.rows .r{text-align:right;align-self:center;white-space:nowrap;display:flex;flex-direction:column}
+.rows .r small{color:var(--muted);font-size:13px}
+.rows .t .dot{width:8px;height:8px;vertical-align:middle;margin-right:2px}
+.box{background:var(--surface2);border-radius:12px;padding:12px 14px;font-size:15px}
+.box.warn{background:var(--warn-soft);color:var(--warn)}
+.bars{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.bar{display:grid;grid-template-columns:62px 1fr auto;align-items:center;gap:12px;font-size:14px}
+.bar .bl{color:var(--muted)}
+.bar .bt{height:10px;background:var(--surface2);border-radius:5px;overflow:hidden}
+.bar .bt i{display:block;height:100%;background:var(--accent);border-radius:5px}
+.bar .bv{white-space:nowrap}
+.form label.check{flex-direction:row;align-items:center;gap:10px;color:var(--text)}
+.form label.check input{width:20px;height:20px}
+.kontakt{align-items:center!important}
+.kontakt .av{width:38px;height:38px;flex:none;border-radius:50%;background:var(--surface2);color:var(--muted);display:grid;place-items:center;font-size:13px;font-weight:650}
+.btn.icon svg{width:17px;height:17px}
+.bottom a,.bottom button{position:relative}
+.bottom .cnt{position:absolute;top:2px;left:calc(50% + 6px);background:var(--danger);color:#fff;font-size:10.5px;font-weight:700;border-radius:9px;min-width:17px;height:17px;line-height:17px;padding:0 4px}
+.bottom .cnt:empty{display:none}
+@media (max-width: 899px){
+  .tiles{gap:12px}
+  .tiles .stat{padding:16px}
+  .tiles .stat .v{font-size:20px}
+  .bar{grid-template-columns:52px 1fr;}
+  .bar .bv{grid-column:2;font-size:13px;color:var(--muted);margin-top:-4px}
+}
+.menu.gross b{font-weight:600}
+@media (max-width: 899px){
+  .tabs a{padding:10px 8px 12px;font-size:15px}
+  .stats .stat .v,.tiles .stat .v{font-size:21px;white-space:nowrap}
+  .stats .stat,.tiles .stat{padding:16px}
+}
