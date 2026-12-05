@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Dahlstraße 48</title>
+<meta name="theme-color" content="#101317">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Dahlstraße 48">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="app.css?v=1">
+</head>
+<body>
+<div id="login" class="login" hidden></div>
+<div class="app" id="app" hidden>
+  <aside class="side">
+    <div class="brand"><b>Dahlstraße 48</b><span>Duisburg-Marxloh</span></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="foot" id="foot"></div>
+  </aside>
+  <main>
+    <div class="topbar"><b>Dahlstraße 48</b><div class="sync" id="sync-m"></div></div>
+    <div class="wrap" id="view"></div>
+  </main>
+</div>
+<nav class="bottom" id="bottom" hidden></nav>
+<div class="scrim" id="scrim" hidden></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" hidden><div class="grab"></div><div class="sh"><h2 id="sh-t"></h2><button class="x" id="sh-x" aria-label="Schließen">×</button></div><div class="sb" id="sh-b"></div><div class="sf" id="sh-f"></div></div>
+<div class="toast" id="toast" role="status"><span id="toast-t"></span><button id="toast-u" hidden>Rückgängig</button></div>
+<script src="app.js?v=1"></script>
+<script>if('serviceWorker' in navigator && location.protocol === 'https:'){addEventListener('load',function(){navigator.serviceWorker.register('sw.js')})}</script>
+</body>
+</html>
