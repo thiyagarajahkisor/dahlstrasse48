@@ -50,10 +50,11 @@ const Auth = {
   gueltig() { return this.token && this.token.bis > Date.now() + 60000; },
   laden() {
     if (window.google && google.accounts) return Promise.resolve();
-    return new Promise((ok, nein) => { const s = document.createElement("script"); s.src = "https://accounts.google.com/gsi/client"; s.onload = ok; s.onerror = () => nein(new Error("Google-Anmeldung nicht erreichbar")); document.head.appendChild(s); });
+    if (this.laedt) return this.laedt;
+    return this.laedt = new Promise((ok, nein) => { const s = document.createElement("script"); s.src = "https://accounts.google.com/gsi/client"; s.onload = ok; s.onerror = () => { this.laedt = null; s.remove(); nein(new Error("Google-Anmeldung nicht erreichbar")); }; document.head.appendChild(s); });
   },
   async anmelden(wahl) {
-    await this.laden();
+    if (!(window.google && google.accounts)) await this.laden(); // ist normalerweise schon beim Seitenaufruf geladen
     if (!this.client) this.client = google.accounts.oauth2.initTokenClient({ client_id: CFG.clientId, scope: CFG.scope, callback: r => {
       const w = this.warte; this.warte = null; if (!w) return;
       if (r && r.access_token) { this.token = { t: r.access_token, bis: Date.now() + (r.expires_in || 3600) * 1000, mail: this.token && this.token.mail }; lsSet("token", this.token); w.ok(); }
@@ -114,7 +115,12 @@ const Drive = {
   async darfAendern() { const r = await api(`${DRIVE}/${this.ids.daten}?fields=capabilities(canEdit)`); return !!(await r.json()).capabilities.canEdit; },
   async json(id) { const r = await api(`${DRIVE}/${id}?alt=media`, { cache: "no-store" }); return r.json(); },
   async ladeDaten() { return this.json(this.ids.daten); },
-  async ladeFinanzen() { return this.ids.finanzen ? this.json(this.ids.finanzen) : null; },
+  async ladeFinanzen(alt) { // nur neu laden, wenn die Datei sich geändert hat (sie ist einige Hundert KB groß)
+    if (!this.ids.finanzen) return null;
+    const m = (await (await api(`${DRIVE}/${this.ids.finanzen}?fields=modifiedTime`)).json()).modifiedTime;
+    if (alt && alt._mod === m) return alt;
+    const f = await this.json(this.ids.finanzen); f._mod = m; return f;
+  },
   async speichereDaten(obj) { await api(`${UPLOAD}/${this.ids.daten}?uploadType=media`, { method: "PATCH", headers: { "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(obj, null, 1) }); },
   async dateien() {
     const liste = [], warte = [{ id: this.ids.root, pfad: "" }];
@@ -174,11 +180,12 @@ const Test = {
 const B = TEST ? Test : Drive;
 
 /* ---------- Zustand und Abgleich ---------- */
-const KOLL = ["einheiten", "aufgaben", "faelle", "protokoll", "post", "fragen", "kontakte"];
+const KOLL = ["einheiten", "aufgaben", "faelle", "protokoll", "post", "fragen", "kontakte", "klaerung"];
 const S = {
   daten: lsGet("daten", null), finanzen: lsGet("finanzen", null), dateien: lsGet("dateien", null),
   dirty: lsGet("dirty", false), schreiben: lsGet("schreiben", true), status: "ok", fehler: "",
-  view: "uebersicht", unit: null, tab: "ueberblick", docQ: "", docOffen: {}, fristAnsicht: "liste", fristFilter: "", kalMonat: null, kalTag: null, erledigtAlle: false
+  view: "uebersicht", unit: null, tab: "ueberblick", docQ: "", docOffen: {}, fristAnsicht: "liste", fristFilter: "", kalMonat: null, kalTag: null, erledigtAlle: false,
+  sub: "", finQ: "", finFilter: { jahr: "", einheit: "", kat: "" }, finMehr: 200, jahrOffen: {}, postAlle: false
 };
 const merge = (fern, lokal) => {
   if (!lokal) return fern; if (!fern) return lokal;
@@ -213,7 +220,7 @@ async function abgleich() {
     if (aenderungen !== stand) { S.daten = merge(neu, S.daten); syncNochmal = true; } // während des Abgleichs geändert
     else { S.daten = neu; S.dirty = false; }
     speichernLokal();
-    try { const f = await B.ladeFinanzen(); if (f) { S.finanzen = f; lsSet("finanzen", f); } } catch (e) { console.warn(e); }
+    try { const f = await B.ladeFinanzen(S.finanzen); if (f && f !== S.finanzen) { S.finanzen = f; lsSet("finanzen", f); } } catch (e) { console.warn(e); }
     setStatus("ok");
   } catch (e) {
     console.warn(e);
@@ -297,9 +304,9 @@ function kontoSheet() {
 }
 function route() {
   const p = (location.hash || "#/uebersicht").slice(2).split("/").map(decodeURIComponent);
-  S.view = p[0] || "uebersicht"; S.unit = p[0] === "wohnung" ? p[1] : null; S.tab = p[2] || "ueberblick";
+  S.view = p[0] || "uebersicht"; S.unit = p[0] === "wohnung" ? p[1] : null; S.tab = p[2] || "ueberblick"; S.sub = p[1] || "";
   closeSheet(true); render(); window.scrollTo(0, 0);
-  if ((S.view === "dokumente" || S.view === "eingang" || (S.view === "wohnung" && S.tab === "dokumente")) && dateienAlt()) dateienLaden();
+  if ((S.view === "dokumente" || S.view === "eingang" || S.view === "postausgang" || (S.view === "wohnung" && S.tab === "dokumente")) && dateienAlt()) dateienLaden();
 }
 window.addEventListener("hashchange", route);
 
@@ -309,11 +316,11 @@ function render() {
   $$("#nav a,#bottom a").forEach(a => a.classList.toggle("on", a.dataset.v === navV));
   const ueber = offene().filter(a => a.datum && days(a.datum) < 0).length;
   const c = $("#cnt"); if (c) c.textContent = ueber || "";
-  const V = { uebersicht: vHome, fristen: vFristen, eingang: vEingang, wohnungen: vUnits, wohnung: vUnit, dokumente: vDokumente }[S.view] || vSpaeter;
-  const fokus = document.activeElement && document.activeElement.id === "doc-q" ? document.activeElement.selectionStart : null;
+  const V = { uebersicht: vHome, fristen: vFristen, eingang: vEingang, wohnungen: vUnits, wohnung: vUnit, dokumente: vDokumente, finanzen: vFinanzen, postausgang: vPost, rechtsfaelle: vFaelle }[S.view] || vHome;
+  const ae = document.activeElement, fid = ae && ["doc-q", "fin-q"].includes(ae.id) ? ae.id : null, fokus = fid ? ae.selectionStart : null;
   $("#view").innerHTML = banner() + V();
   bind();
-  if (fokus != null) { const q = $("#doc-q"); if (q) { q.focus(); q.setSelectionRange(fokus, fokus); } }
+  if (fid) { const q = $("#" + fid); if (q) { q.focus(); q.setSelectionRange(fokus, fokus); } }
   zeigeStatus();
 }
 function banner() {
@@ -461,7 +468,7 @@ function hochladenSheet(files) {
       ${k ? `<div class="small muted">Kontoauszug – der Dateiname der Bank bleibt.</div>` : `<div class="form">
         <label>Datum des Dokuments<input type="date" name="datum" value="${datumAusName(f.name) || heute()}"></label>
         <label>Thema<input type="text" name="thema" placeholder="z. B. Mahnung" required></label>
-        <label class="w">Name<input type="text" name="name" placeholder="z. B. Qunaj (optional)"></label></div>`}
+        <label class="w">Name<input type="text" name="name" placeholder="z. B. Nachname des Mieters (optional)"></label></div>`}
       <div class="res" data-res></div></div>`;
   }).join("");
   sheet(files.length === 1 ? "Datei hochladen" : files.length + " Dateien hochladen", `<form onsubmit="return false">${zeilen}</form><div class="hint" style="margin-top:12px">Ziel: 00_Sortieren. Name: JJJJ-MM-TT_Thema_Name</div>`,
@@ -640,10 +647,203 @@ async function oeffneDoc(id) {
   } catch (err) { const pv = $("#pv"); if (pv) pv.innerHTML = `<div class="pv-msg">Vorschau nicht möglich (${esc(err.message)}). Bitte herunterladen.</div>`; if (err instanceof AuthFehler) setStatus("auth"); }
 }
 
-/* ---------- Bereiche der Stufe 2 ---------- */
-function vSpaeter() {
-  const n = NAV.find(x => x.v === S.view) || { l: "Bereich" };
-  return `<div class="head"><h1>${esc(n.l)}</h1></div><div class="card ph"><h2>Kommt in Stufe 2</h2><p>Bis dahin findest du Rechtsfälle und Mietkonten auf den Seiten der Wohnungen.</p></div>`;
+/* ---------- Finanzen ---------- */
+const monatName = s => { const [y, mo] = String(s).split("-"); return MON[+mo - 1] + " " + y; };
+const betrag = v => `<span class="num ${v > 0 ? "ok" : ""}">${v > 0 ? "+" : ""}${eur(v)}</span>`;
+const buchungen = () => (S.finanzen && S.finanzen.buchungen) || [];
+const buchung = id => buchungen().find(b => b.id === id);
+const klaerId = bid => "k" + String(bid).replace(/[^0-9A-Za-z]/g, "_");
+const offeneKlaerung = () => ((S.finanzen && S.finanzen.ungeklaert) || []).map(buchung).filter(Boolean);
+function excelLaden() {
+  if (!B.ids.excel) { toast("Die Master-Excel wurde in Google Drive nicht gefunden."); return; }
+  toast("Master-Excel wird geladen …");
+  B.datei(B.ids.excel).then(b => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = CFG.excel; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); toast("Master-Excel heruntergeladen"); })
+    .catch(e => toast("Download nicht möglich: " + e.message));
+}
+function vFinanzen() {
+  const F = S.finanzen;
+  const kopf = `<div class="head"><h1>Finanzen</h1><div class="sub">${F ? `Kontoauszug bis ${fmtD(F.stand)} · aus der Master-Excel` : "Zahlen aus der Master-Excel"}</div></div>`;
+  if (!F) return kopf + `<section class="card">${leer("Noch keine Zahlen aus der Master-Excel.")}</section>`;
+  const nK = offeneKlaerung().length;
+  const tabs = [["ueberblick", "Überblick"], ["buchungen", "Buchungen"], ["klaerung", "Klärung" + (nK ? " " + nK : "")], ["jahre", "Jahre"]];
+  const tab = tabs.some(t => t[0] === S.sub) ? S.sub : "ueberblick";
+  const body = { ueberblick: fUeberblick, buchungen: fBuchungen, klaerung: fKlaerung, jahre: fJahre }[tab](F);
+  return kopf + `<nav class="tabs" style="margin-top:0">${tabs.map(([k, l]) => `<a href="#/finanzen/${k}" class="${k === tab ? "on" : ""}">${esc(l)}</a>`).join("")}</nav>` + body;
+}
+function fUeberblick(F) {
+  const k = F.kennzahlen || {};
+  const mk = einheiten().map(u => ({ u, k: konto(u.id) })).filter(x => x.k);
+  const monate = Object.keys(F.monate || {}).sort().reverse().slice(0, 12);
+  const alt = F.mietkontoStand && F.mietkontoStand < F.stand;
+  return `<div class="stats" style="margin-top:0">
+    <div class="stat"><span class="l">Kontostand</span><span class="v num">${eur(k.kontostand)}</span><span class="s">am ${fmtD(F.stand)}</span></div>
+    <div class="stat"><span class="l">Offene Forderungen</span><span class="v num ${k.offenGesamt > 0 ? "danger" : ""}">${eur(k.offenGesamt)}</span><span class="s">Mieten und BK-Abrechnungen</span></div>
+    <a class="stat" href="#/finanzen/klaerung"><span class="l">Ungeklärte Buchungen</span><span class="v num ${k.ungeklaert ? "warn" : ""}">${k.ungeklaert || 0}</span><span class="s">${k.ungeklaert ? "bitte zuordnen" : "alles zugeordnet"}</span></a>
+  </div>
+  <section class="card" style="margin-top:16px"><div class="card-h"><h2>Mietkonten</h2><span class="muted small">Soll ${eur(k.sollMonat)} im Monat</span></div>
+    ${alt ? `<div class="hint" style="margin:-4px 0 10px">Mietkonten Stand ${fmtD(F.mietkontoStand)} – die Excel wird beim nächsten Rechenlauf aktualisiert.</div>` : ""}
+    <ul class="rows">${mk.map(({ u, k }) => `<li><div class="main click" data-href="#/wohnung/${esc(u.id)}/mietkonto"><div class="t">${esc(u.name)}</div><div class="m"><span>${esc(u.mieter)}</span><span>Soll ${eur(k.soll)}</span></div></div><div class="num" style="text-align:right;font-weight:550">${offenText(k.offen)}</div></li>`).join("")}</ul></section>
+  <section class="card"><div class="card-h"><h2>Letzte Monate</h2><button class="btn sm" data-excel>Master-Excel herunterladen</button></div>
+    <div class="tscroll"><table class="t num"><thead><tr><th>Monat</th><th>Mieten</th><th>Betriebskosten</th><th>Cashflow</th><th>Kontostand</th></tr></thead><tbody>
+    ${monate.map(m => { const x = F.monate[m]; return `<tr><td>${monatName(m)}</td><td>${eur(x.miete)}</td><td>${eur(x.bk)}</td><td class="${x.cashflow < 0 ? "danger" : ""}">${eur(x.cashflow)}</td><td>${x.kontostand != null ? eur(x.kontostand) : "–"}</td></tr>`; }).join("")}
+    </tbody></table></div>
+    <div class="small muted" style="margin-top:12px">Cashflow = Mieten + Betriebskosten + nicht umlagefähige Kosten + Zinsen (ohne LBS, Eigentümer, Fördermittel).</div></section>`;
+}
+function fBuchungen(F) {
+  const f = S.finFilter; const alle = buchungen();
+  const jahre = [...new Set(alle.map(b => b.datum.slice(0, 4)))].sort().reverse();
+  const hk = [...new Set(alle.map(b => b.hkat))].sort((a, b) => a.localeCompare(b, "de"));
+  let l = alle.filter(b => (!f.jahr || b.datum.startsWith(f.jahr)) && (!f.einheit || (f.einheit === "-" ? !b.einheit : b.einheit === f.einheit)) && (!f.kat || b.hkat === f.kat));
+  const q = S.finQ.trim().toLowerCase();
+  if (q) { const w = q.split(/\s+/); l = l.filter(b => { const t = `${b.text} ${b.ukat} ${b.hkat} ${b.schluessel} ${b.bem} ${b.art} ${fmtD(b.datum)} ${nf2.format(b.betrag)} ${(b.betrag || 0).toFixed(2).replace(".", ",")}`.toLowerCase(); return w.every(x => t.includes(x)); }); }
+  l = l.slice().reverse();
+  const summe = l.reduce((s, b) => s + (b.betrag || 0), 0);
+  const zeig = l.slice(0, S.finMehr);
+  const gruppen = []; zeig.forEach(b => { const m = b.datum.slice(0, 7); const g = gruppen[gruppen.length - 1]; if (g && g.m === m) g.l.push(b); else gruppen.push({ m, l: [b] }); });
+  const sel = (id, leerText, opts, v) => `<select class="btn sm" id="${id}">${`<option value="">${leerText}</option>` + opts.map(([k, t]) => `<option value="${esc(k)}" ${v === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  return `<section class="card"><input class="search" id="fin-q" type="search" placeholder="Buchungen durchsuchen (Text, Betrag, Datum)" value="${esc(S.finQ)}" autocomplete="off">
+    <div class="toolbar" style="margin:8px 0 4px">${sel("fin-jahr", "Alle Jahre", jahre.map(j => [j, j]), f.jahr)}${sel("fin-einheit", "Alle Bereiche", einheiten().map(u => [u.id, u.name]).concat([["-", "Ohne Mieter"]]), f.einheit)}${sel("fin-kat", "Alle Kategorien", hk.map(h => [h, h]), f.kat)}</div>
+    <div class="small muted">${l.length} Buchungen · Summe ${eur(summe)}</div>
+    ${gruppen.map(g => { const s = g.l.reduce((a, b) => a + (b.betrag || 0), 0); return `<div class="grp" style="margin-top:22px">${monatName(g.m)}<span style="float:right;text-transform:none;letter-spacing:0">${eur(s)}</span></div><ul class="rows">${g.l.map(buchungRow).join("")}</ul>`; }).join("") || leer("Keine Buchung gefunden.")}
+    ${l.length > zeig.length ? `<button class="btn" data-finmehr style="margin-top:14px;width:100%">Weitere ${Math.min(200, l.length - zeig.length)} zeigen</button>` : ""}
+  </section>`;
+}
+function buchungRow(b) {
+  const u = b.einheit && unit(b.einheit); const k = eintrag("klaerung", klaerId(b.id));
+  return `<li class="doc-row" data-buchung="${esc(b.id)}" tabindex="0"><div class="main"><div class="t clamp">${esc(b.text || b.art)}</div>
+    <div class="m"><span>${fmtD(b.datum)}</span><span class="${b.typ === "UNGEKLÄRT" ? "warn" : ""}">${esc(b.typ === "UNGEKLÄRT" ? (k ? "Vorschlag: " + (k.ukat || "eingetragen") : "ungeklärt") : b.ukat)}</span>${u ? `<span class="tag">${esc(u.name)}</span>` : ""}</div></div>
+    <div style="text-align:right;font-weight:550;white-space:nowrap">${betrag(b.betrag)}</div></li>`;
+}
+function fKlaerung(F) {
+  const offen = offeneKlaerung();
+  const erledigt = alle("klaerung").filter(k => !(F.ungeklaert || []).includes(k.buchung)).sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert))).slice(0, 5);
+  return `<section class="card"><div class="card-h"><h2>${offen.length ? (offen.length === 1 ? "Eine Buchung" : offen.length + " Buchungen") + " ohne Zuordnung" : "Alles zugeordnet"}</h2></div>
+    <div class="muted" style="margin:-6px 0 8px">${darf() ? "Trag ein, wofür die Zahlung war. Claude übernimmt das beim nächsten „Eingang abarbeiten“ in die Master-Excel." : "Diese Buchungen sind in der Master-Excel noch keiner Kategorie zugeordnet."}</div>
+    ${offen.length ? `<ul class="rows">${offen.map(b => { const k = eintrag("klaerung", klaerId(b.id)); const u = k && k.einheit && unit(k.einheit);
+      return `<li class="doc-row" data-buchung="${esc(b.id)}" tabindex="0"><div class="main"><div class="t">${esc(b.text || b.art)}</div>
+        <div class="m"><span>${fmtD(b.datum)}</span><span>${esc(b.art)}</span></div>
+        ${k ? `<div class="note" style="color:var(--ok)">Dein Vorschlag: ${esc([k.ukat, u && u.name, k.notiz].filter(Boolean).join(" · "))} – wartet auf Übernahme</div>` : darf() ? `<div class="note" style="color:var(--accent)">Zuordnen ›</div>` : ""}</div>
+        <div style="text-align:right;font-weight:550;white-space:nowrap">${betrag(b.betrag)}</div></li>`; }).join("")}</ul>` : leer("Alle Buchungen sind einer Kategorie zugeordnet.")}</section>
+  ${erledigt.length ? `<section class="card"><div class="card-h"><h2>Übernommen</h2></div><ul class="rows">${erledigt.map(k => `<li><div class="main"><div class="t">${esc(k.ukat || "Zuordnung")}</div><div class="m"><span>Buchung ${esc(k.buchung)}</span>${k.notiz ? `<span>${esc(k.notiz)}</span>` : ""}</div></div></li>`).join("")}</ul></section>` : ""}`;
+}
+function fJahre(F) {
+  const jahre = [...new Set(Object.keys(F.monate || {}).map(m => m.slice(0, 4)))].sort().slice(-4);
+  const sum = (j, f) => Object.keys(F.monate).filter(m => m.startsWith(j)).reduce((s, m) => s + (F.monate[m][f] || 0), 0);
+  const ende = j => { const m = Object.keys(F.monate).filter(x => x.startsWith(j) && F.monate[x].kontostand != null).sort().pop(); return m ? F.monate[m].kontostand : null; };
+  const zeile = (l, f, cls = "") => `<tr class="${cls}"><td>${l}</td>${jahre.map(j => { const v = f(j); return `<td class="${v < 0 && cls.includes("sum") ? "danger" : ""}">${v == null ? "–" : eur(v)}</td>`; }).join("")}</tr>`;
+  const kopf = `<thead><tr><th></th>${jahre.map(j => `<th>${j}${j === F.stand.slice(0, 4) ? "*" : ""}</th>`).join("")}</tr></thead>`;
+  const erg = [["Mieteinnahmen", j => sum(j, "miete")], ["Betriebskosten (umlagefähig)", j => sum(j, "bk")], ["Nicht umlagefähige Kosten", j => sum(j, "nichtUml")],
+    ["Überschuss vor Finanzierung", j => sum(j, "miete") + sum(j, "bk") + sum(j, "nichtUml"), "sum"], ["Zinsen Darlehen", j => sum(j, "zinsen")], ["Cashflow nach Zinsen", j => sum(j, "cashflow"), "sum"],
+    ["LBS-Bausparrate", j => sum(j, "lbs")], ["Fördermittel und sonstige Einnahmen", j => sum(j, "sonstEin")], ["Eigentümer (Einlagen + / Entnahmen –)", j => sum(j, "eigentuemer")], ["Kontostand am Jahresende", ende, "sum"]];
+  return `<section class="card"><div class="card-h"><h2>Ergebnis je Jahr</h2></div><div class="tscroll"><table class="t num jt">${kopf}<tbody>${erg.map(([l, f, c]) => zeile(l, f, c)).join("")}</tbody></table></div>
+    <div class="small muted" style="margin-top:12px">* laufendes Jahr bis ${fmtD(F.stand)}</div></section>
+  <section class="card"><div class="card-h"><h2>Nach Kategorien</h2></div><div class="tscroll"><table class="t num jt">${kopf}<tbody>
+    ${(F.jahre || []).map(h => { const offen = !!S.jahrOffen[h.kat]; return `<tr class="kat click" data-jahr="${esc(h.kat)}"><td><span class="ar ${offen ? "open" : ""}">›</span>${esc(h.kat)}</td>${jahre.map(j => `<td>${h.werte[j] != null ? eur(h.werte[j]) : "–"}</td>`).join("")}</tr>
+      ${offen ? (h.unter || []).map(x => `<tr class="unter"><td>${esc(x.kat)}</td>${jahre.map(j => `<td>${x.werte[j] != null ? eur(x.werte[j]) : "–"}</td>`).join("")}</tr>`).join("") : ""}`; }).join("")}
+  </tbody></table></div></section>`;
+}
+function buchungSheet(b) {
+  const u = b.einheit && unit(b.einheit); const kid = klaerId(b.id); const k = eintrag("klaerung", kid);
+  const kv = `<div class="kv"><div><span>Datum</span><b>${fmtD(b.datum)}</b></div><div><span>Betrag</span><b>${betrag(b.betrag)}</b></div>
+    <div><span>Kategorie</span><b>${esc(b.typ === "UNGEKLÄRT" ? "ungeklärt" : b.ukat)}</b></div><div><span>Mieter</span><b>${u ? esc(u.name) : esc(b.schluessel || "–")}</b></div>
+    <div><span>Buchungsart</span><b>${esc(b.art || "–")}</b></div><div><span>Kontoauszug</span><b>${esc(b.auszug || "–")} · Nr. ${esc(b.id)}</b></div></div>
+    <div class="notes" style="margin-top:18px">${esc(b.text)}</div>${b.bem ? `<div class="small muted" style="margin-top:10px">Bemerkung: ${esc(b.bem)}</div>` : ""}`;
+  if (b.typ !== "UNGEKLÄRT" || !darf()) { sheet("Buchung", kv + (k ? `<div class="hint" style="margin-top:16px">Dein Vorschlag: ${esc([k.ukat, k.notiz].filter(Boolean).join(" · "))}</div>` : ""), ""); return; }
+  const ukats = [...new Set(buchungen().map(x => x.ukat).filter(Boolean))].sort((a, c) => a.localeCompare(c, "de"));
+  sheet("Buchung zuordnen", kv + `<form class="form" style="margin-top:20px">
+    <label class="w">Wofür war die Zahlung?<select name="ukat"><option value="">Bitte wählen</option>${ukats.map(x => `<option ${k && k.ukat === x ? "selected" : ""}>${esc(x)}</option>`).join("")}<option value="Andere – siehe Notiz" ${k && k.ukat === "Andere – siehe Notiz" ? "selected" : ""}>Andere – siehe Notiz</option></select></label>
+    <label class="w">Mieter (falls es eine Miete ist)<select name="einheit"><option value="">Kein Mieter</option>${einheiten().map(x => `<option value="${esc(x.id)}" ${k && k.einheit === x.id ? "selected" : ""}>${esc(x.name)} – ${esc(x.mieter)}</option>`).join("")}</select></label>
+    <label class="w">Notiz für Claude<textarea name="notiz" placeholder="z. B. Stadtwerke-Vertrag für den Hausstrom, gehört zu Allgemeinstrom">${esc(k ? k.notiz : "")}</textarea></label>
+    <div class="hint">Claude trägt das beim nächsten „Eingang abarbeiten“ in die Master-Excel ein.</div></form>`,
+    (k ? `<button class="btn left danger-btn" data-del>Vorschlag löschen</button>` : "") + FOOT, () => {
+      const v = formular(); if (!v.ukat && !v.notiz.trim()) { toast("Bitte eine Kategorie wählen oder eine Notiz schreiben."); return false; }
+      setze("klaerung", kid, Object.assign({}, k || { erstellt: jetzt() }, { buchung: b.id, datum: b.datum, betrag: b.betrag, ukat: v.ukat || null, einheit: v.einheit || null, notiz: txt(v.notiz), status: "offen" }));
+      toast("Vorschlag gespeichert", () => k ? setze("klaerung", kid, k) : setze("klaerung", kid, Object.assign({}, eintrag("klaerung", kid), { geloescht: true })));
+    }, true);
+  const del = $("#sh-f [data-del]"); if (del) del.onclick = () => { closeSheet(); aendere("klaerung", kid, { geloescht: true }, "Vorschlag gelöscht"); };
+}
+
+/* ---------- Postausgang ---------- */
+const PS = { vorlage: ["Entwurf", "info"], versandfertig: ["Versandfertig", "warn"], versendet: ["Versendet", "info"], zugestellt: ["Zugestellt", "ok"] };
+const ZUSTELL = ["Einwurf-Einschreiben", "Einschreiben mit Rückschein", "Persönlich übergeben (Bote)", "Briefkasten (Bote)", "Post", "Gerichtsvollzieher", "E-Mail", "Fax"];
+const postDatum = p => p.zugestelltAm || p.versendetAm || datumAusName(p.name) || "";
+const postDoc = p => { if (!S.dateien || !p.pfad) return null; const pf = p.pfad.normalize("NFC"); return S.dateien.liste.find(d => (d.ordner ? d.ordner + "/" : "") + d.name === pf) || null; };
+function vPost() {
+  const l = alle("post");
+  const offen = l.filter(p => p.status !== "zugestellt").length;
+  const kopf = `<div class="head"><h1>Postausgang</h1><div class="sub">${offen ? offen + " noch nicht zugestellt" : "Alles zugestellt"} · Briefe von Claude liegen in _POSTAUSGANG</div></div>
+    ${darf() ? `<div class="toolbar"><span class="sp"></span><button class="btn primary sm" data-padd>Brief erfassen</button></div>` : ""}`;
+  const gruppen = ["versandfertig", "versendet", "vorlage", "zugestellt"].map(s => [s, l.filter(p => p.status === s).sort((a, b) => postDatum(b).localeCompare(postDatum(a)))]).filter(g => g[1].length);
+  if (!gruppen.length) return kopf + `<section class="card">${leer("Noch keine Briefe.")}</section>`;
+  return kopf + gruppen.map(([s, g]) => {
+    const zeig = s === "zugestellt" && !S.postAlle ? g.slice(0, 6) : g;
+    return `<section class="card"><div class="card-h"><h2>${PS[s][0]}</h2><span class="pill ${PS[s][1]}">${g.length}</span></div><ul class="rows">${zeig.map(postRow).join("")}</ul>
+      ${zeig.length < g.length ? `<button class="link" data-palle>Alle ${g.length} zeigen</button>` : ""}</section>`;
+  }).join("");
+}
+function postRow(p) {
+  const u = p.einheit && unit(p.einheit);
+  const info = p.status === "zugestellt" ? `zugestellt ${fmtD(p.zugestelltAm)}${p.zustellart ? " · " + p.zustellart : ""}` : p.status === "versendet" ? `versendet ${fmtD(p.versendetAm)}${p.zustellart ? " · " + p.zustellart : ""}` : p.status === "versandfertig" ? "liegt zum Versand bereit" : "Entwurf";
+  const naechst = { versandfertig: ["versendet", "Versendet"], versendet: ["zugestellt", "Zugestellt"] }[p.status];
+  return `<li>${docIcon(p.name)}<div class="main click" data-post="${esc(p.id)}"><div class="t">${esc(lesbar(p.name))}</div>
+    <div class="m"><span>${esc(info)}</span>${p.empfaenger ? `<span>an ${esc(p.empfaenger)}</span>` : ""}${u ? `<a class="tag" href="#/wohnung/${esc(u.id)}">${esc(u.name)}</a>` : ""}</div></div>
+    ${naechst && darf() ? `<button class="btn sm" data-pnext="${esc(p.id)}" data-st="${naechst[0]}">${naechst[1]}</button>` : ""}</li>`;
+}
+function postWeiter(id, st) {
+  const p = eintrag("post", id); if (!p) return;
+  const n = { status: st }; if (st === "versendet") n.versendetAm = p.versendetAm || heute(); if (st === "zugestellt") n.zugestelltAm = p.zugestelltAm || heute();
+  aendere("post", id, n, st === "versendet" ? "Als versendet markiert" : "Als zugestellt markiert");
+}
+function postSheet(p) {
+  const neu = !p; p = p || { name: "", einheit: null, status: "versandfertig", empfaenger: "", notiz: "" };
+  const d = postDoc(p);
+  const knopfDoc = d ? `<button class="btn left" data-pdoc>Dokument ansehen</button>` : "";
+  if (!darf()) {
+    const u = p.einheit && unit(p.einheit);
+    sheet(lesbar(p.name), `<div class="kv"><div><span>Status</span><b>${PS[p.status] ? PS[p.status][0] : esc(p.status)}</b></div><div><span>Wohnung</span><b>${u ? esc(u.name) : "–"}</b></div><div><span>Empfänger</span><b>${esc(p.empfaenger || "Mieter")}</b></div><div><span>Zustellung</span><b>${esc(p.zustellart || "–")}</b></div><div><span>Versendet am</span><b>${p.versendetAm ? fmtD(p.versendetAm) : "–"}</b></div><div><span>Zugestellt am</span><b>${p.zugestelltAm ? fmtD(p.zugestelltAm) : "–"}</b></div><div><span>Bote / Zeuge</span><b>${esc(p.bote || "–")}</b></div></div>${p.notiz ? `<div class="notes" style="margin-top:18px">${esc(p.notiz)}</div>` : ""}`, knopfDoc);
+  } else {
+    sheet(neu ? "Brief erfassen" : "Brief", `<form class="form">
+      ${neu ? `<label class="w">Dateiname oder Bezeichnung<input name="name" type="text" placeholder="z. B. 2026-12-05_Mahnung_Nachname.pdf"></label>` : `<div class="w" style="font-weight:500">${esc(lesbar(p.name))}</div>`}
+      <label>Status<select name="status">${Object.entries(PS).map(([k, [l]]) => `<option value="${k}" ${p.status === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label>Wohnung<select name="einheit"><option value="">Ganzes Haus / andere</option>${einheiten().map(u => `<option value="${esc(u.id)}" ${u.id === p.einheit ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select></label>
+      ${inp("empfaenger", "Empfänger (falls nicht der Mieter)", p.empfaenger, "text", "w")}
+      <label>Zustellart<select name="zustellart"><option value="">–</option>${(ZUSTELL.includes(p.zustellart) || !p.zustellart ? ZUSTELL : [p.zustellart].concat(ZUSTELL)).map(z => `<option ${z === p.zustellart ? "selected" : ""}>${esc(z)}</option>`).join("")}</select></label>
+      ${inp("bote", "Bote / Zeuge", p.bote)}${inp("versendetAm", "Versendet am", p.versendetAm, "date")}${inp("zugestelltAm", "Zugestellt am", p.zugestelltAm, "date")}
+      <label class="w">Notiz<textarea name="notiz">${esc(p.notiz)}</textarea></label>
+      ${!neu && p.pfad ? `<div class="hint w">Datei: ${esc(p.pfad)}</div>` : ""}</form>`,
+      knopfDoc + (neu ? "" : `<button class="btn danger-btn" data-del>Löschen</button>`) + FOOT, () => {
+        const v = formular(); if (neu && !v.name.trim()) { toast("Bitte eine Bezeichnung eintragen."); return false; }
+        const daten = { status: v.status, einheit: v.einheit || null, empfaenger: txt(v.empfaenger), zustellart: txt(v.zustellart), bote: txt(v.bote), versendetAm: v.versendetAm || null, zugestelltAm: v.zugestelltAm || null, notiz: txt(v.notiz) };
+        if (daten.status === "zugestellt" && !daten.zugestelltAm) daten.zugestelltAm = heute();
+        if (daten.status === "versendet" && !daten.versendetAm) daten.versendetAm = heute();
+        if (neu) { const id = neueId("p"); setze("post", id, Object.assign({ name: v.name.trim(), pfad: null, erstellt: jetzt(), quelle: "App" }, daten)); toast("Brief erfasst", () => setze("post", id, Object.assign({}, eintrag("post", id), { geloescht: true }))); }
+        else aendere("post", p.id, daten);
+      }, true);
+    const del = $("#sh-f [data-del]"); if (del) del.onclick = () => { closeSheet(); aendere("post", p.id, { geloescht: true }, "Gelöscht"); };
+  }
+  const b = $("#sh-f [data-pdoc]"); if (b) b.onclick = () => oeffneDoc(d.id);
+}
+
+/* ---------- Rechtsfälle ---------- */
+function vFaelle() {
+  const l = alle("faelle");
+  const offen = l.filter(f => f.status !== "erledigt").sort((a, b) => (a.frist || "9999").localeCompare(b.frist || "9999"));
+  const erl = l.filter(f => f.status === "erledigt");
+  const summe = offen.reduce((s, f) => s + (f.forderung || 0), 0);
+  return `<div class="head"><h1>Rechtsfälle</h1><div class="sub">${offen.length} offen${summe ? " · Forderungen " + eur(summe) : ""}</div></div>
+    ${offen.length ? `<div class="units">${offen.map(fallKarte).join("")}</div>` : `<section class="card">${leer("Kein offener Rechtsfall.")}</section>`}
+    ${erl.length ? `<div class="grp" style="margin:28px 0 12px">Erledigt</div><div class="units">${erl.map(fallKarte).join("")}</div>` : ""}`;
+}
+function fallKarte(f) {
+  const u = unit(f.einheit) || { name: f.einheit, mieter: "" }; const st = FS[f.status] || [f.status, "info"];
+  const letzte = (f.chronik || []).slice().sort((a, b) => String(b.datum).localeCompare(String(a.datum)))[0];
+  const ueber = f.frist && f.status !== "erledigt" && days(f.frist) < 0;
+  return `<a class="unit click" href="#/wohnung/${esc(f.einheit)}/rechtsfall">
+    <div class="top"><span class="n">${esc(u.name)}</span><span class="pill ${st[1]}">${st[0]}</span></div>
+    <div class="w">${esc(f.titel)}${u.mieter ? " · " + esc(u.mieter) : ""}</div>
+    <div class="f"><span>Forderung<b class="num">${f.forderung != null ? eur(f.forderung) : "–"}</b></span><span>Frist<b class="${ueber ? "danger" : ""}">${f.frist ? fmtD(f.frist) : "–"}</b></span></div>
+    ${f.naechsterSchritt ? `<div style="margin-top:10px;font-size:14.5px"><span class="muted">Nächster Schritt: </span>${esc(f.naechsterSchritt)}</div>` : ""}
+    ${letzte ? `<div class="small muted" style="margin-top:6px">Zuletzt ${fmtD(letzte.datum)}: ${esc(letzte.text)}</div>` : ""}</a>`;
 }
 
 /* ---------- Ereignisse ---------- */
@@ -664,6 +864,17 @@ function bind() {
   $$("[data-tag]").forEach(b => b.onclick = () => { S.kalTag = b.dataset.tag || null; render(); });
   $$("[data-erl]").forEach(b => b.onclick = () => { S.erledigtAlle = !S.erledigtAlle; render(); });
   $$("[data-senden]").forEach(b => b.onclick = () => { const id = b.dataset.senden, t = $(`[data-antwort="${CSS.escape(id)}"]`).value.trim(); if (!t) { toast("Bitte eine Antwort eintragen."); return; } aendere("fragen", id, { antwort: t, status: "beantwortet", beantwortetAm: jetzt() }, "Antwort gespeichert"); });
+  $$("[data-href]").forEach(b => b.onclick = () => { location.hash = b.dataset.href; });
+  $$("[data-excel]").forEach(b => b.onclick = excelLaden);
+  $$("[data-buchung]").forEach(r => { const auf = () => { const b = buchung(r.dataset.buchung); if (b) buchungSheet(b); }; r.onclick = auf; r.onkeydown = e => { if (e.key === "Enter") auf(); }; });
+  $$("[data-finmehr]").forEach(b => b.onclick = () => { S.finMehr += 200; render(); });
+  $$("[data-jahr]").forEach(b => b.onclick = () => { S.jahrOffen[b.dataset.jahr] = !S.jahrOffen[b.dataset.jahr]; render(); });
+  $$("[data-post]").forEach(b => b.onclick = e => { if (e.target.closest("a")) return; postSheet(eintrag("post", b.dataset.post)); });
+  $$("[data-pnext]").forEach(b => b.onclick = () => postWeiter(b.dataset.pnext, b.dataset.st));
+  $$("[data-padd]").forEach(b => b.onclick = () => postSheet(null));
+  $$("[data-palle]").forEach(b => b.onclick = () => { S.postAlle = true; render(); });
+  const fq = $("#fin-q"); if (fq) fq.oninput = () => { S.finQ = fq.value; S.finMehr = 200; render(); };
+  ["jahr", "einheit", "kat"].forEach(k => { const s = $("#fin-" + k); if (s) s.onchange = () => { S.finFilter[k] = s.value; S.finMehr = 200; render(); }; });
   const ff = $("#frist-filter"); if (ff) ff.onchange = () => { S.fristFilter = ff.value; render(); };
   const q = $("#doc-q"); if (q) q.oninput = () => { S.docQ = q.value; render(); };
   const drop = $("#drop");
@@ -785,6 +996,7 @@ function loginSeite(fehler) {
   $("#login").innerHTML = `<div class="card"><img class="logo" src="icons/icon-192.png" alt=""><h1>Dahlstraße 48</h1><p>Hausverwaltung für Kisor und Ilyas.<br>Melde dich mit deinem Google-Konto an.</p>
     <button class="btn primary" id="go">Mit Google anmelden</button>${fehler ? `<div class="err">${esc(fehler)}</div>` : ""}</div>`;
   $("#go").onclick = () => anmelden(true);
+  Auth.laden().catch(() => {}); // früh laden, damit das Anmeldefenster direkt beim Klick aufgeht (sonst blockt der Browser es)
 }
 async function anmelden(wahl) {
   try { await Auth.anmelden(wahl); }
@@ -806,6 +1018,7 @@ setInterval(() => { if (document.visibilityState === "visible" && S.daten && !S.
 window.addEventListener("beforeunload", e => { if (S.dirty && S.status === "busy") { e.preventDefault(); e.returnValue = ""; } });
 
 if (TEST) { Auth.token = { t: "test", bis: Date.now() + 864e5, mail: "test" }; }
+else Auth.laden().catch(() => {});
 if (S.daten) { starteApp(); abgleich(); }
 else if (TEST || Auth.gueltig()) { $("#login").hidden = false; $("#login").innerHTML = `<div class="card">${laedt()}<p>Daten werden geladen …</p></div>`; abgleich().then(() => S.daten ? starteApp() : loginSeite(S.fehler)); }
 else loginSeite();
