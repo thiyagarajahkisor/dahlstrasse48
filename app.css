@@ -341,3 +341,6 @@ details.erl[open] summary{margin-bottom:6px}
   .stats .stat .v,.tiles .stat .v{font-size:21px;white-space:nowrap}
   .stats .stat,.tiles .stat{padding:16px}
 }
+/* Erklärung unter dem Rückstand (Vorauszahlung, Guthaben, Nebenkosten) */
+small.oz{display:block;font-size:12.5px;line-height:1.35;color:var(--muted);font-weight:400;margin-top:3px;white-space:normal}
+.rows .num small.oz{max-width:220px;margin-left:auto}

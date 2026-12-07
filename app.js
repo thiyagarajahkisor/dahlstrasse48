@@ -380,12 +380,27 @@ function statusPill(u) {
   if (u.status === "leer") return `<span class="pill info">Leerstand</span>`;
   return `<span class="pill ok">Aktiv</span>`;
 }
+// Rückstand verständlich machen: Ein Minus ist entweder eine Vorauszahlung (das Jobcenter zahlt am Monatsende
+// für den Folgemonat) oder ein echtes Guthaben des Mieters (z. B. aus der Nebenkosten-Abrechnung).
+function folgemonat() { const s = (S.finanzen && (S.finanzen.mietkontoStand || S.finanzen.stand)) || ""; const m = +s.slice(5, 7); return m ? MON[m % 12] : "Nächster Monat"; }
+function offenArt(k) {
+  if (!k || k.offen == null) return "";
+  const v = k.offen, bk = k.davonBk || 0;
+  if (v > 0.5) return bk > 0.5 ? (v - bk < 0.5 ? "nur Nebenkosten-Nachzahlungen, Miete bezahlt" : `davon Nebenkosten ${eur(bk)}`) : "";
+  if (v < -0.5) {
+    if (bk < -0.5 && Math.abs(v - bk) < 0.5) return `Mieter hat ${eur(-v)} gut (Nebenkosten-Abrechnung)`;
+    const n = k.sollNaechster || k.soll, x = n ? -v / n : 0;
+    if (n && Math.abs(x - Math.round(x)) < 0.01) return Math.round(x) === 1 ? `${folgemonat()} schon bezahlt` : `${Math.round(x)} Monate im Voraus bezahlt`;
+    return `${eur(-v)} zu viel gezahlt`;
+  }
+  return "";
+}
 function offenText(v) {
   if (v == null) return "–";
   if (v > 0.5) return `<span class="danger">${eur(v)}</span>`;
-  if (v < -0.5) return `<span class="ok">${eur(-v)} Guthaben</span>`;
-  return `<span>ausgeglichen</span>`;
+  return `<span class="ok">keiner</span>`;
 }
+const offenZeile = k => { const t = offenArt(k); return t ? `<small class="oz">${esc(t)}</small>` : ""; };
 function taskRow(a, opt = {}) {
   const fertig = a.status === "erledigt";
   const d = a.datum ? days(a.datum) : null;
@@ -571,9 +586,9 @@ function vUnits() {
   const summe = e.reduce((s, u) => { const k = konto(u.id); return s + (k && k.offen > 0.5 ? k.offen : 0); }, 0);
   return `<div class="head"><h1>Wohnungen</h1><div class="sub">6 Wohnungen mit 7 Mietparteien, dazu Garagen und Stellplätze${summe ? ` · Rückstände zusammen <b class="danger">${eur(summe)}</b>` : ""}</div></div>
   <div class="units">${e.map(u => { const k = konto(u.id), f = fallVon(u.id); return `<a class="unit click" href="#/wohnung/${esc(u.id)}">
-    <div class="top"><span class="n">${esc(u.name)}</span>${statusPill(u)}</div>
-    <div class="w">${esc(u.mieter)}</div>
-    <div class="f"><span>Miete im Monat<b class="num">${eur(u.gesamt)}</b></span><span>Rückstand<b class="num">${offenText(k ? k.offen : null)}</b></span></div>
+    <div class="top"><span class="n">${esc(u.id === "garagen" ? u.name : u.mieter)}</span>${statusPill(u)}</div>
+    <div class="w">${esc(u.id === "garagen" ? u.mieter : u.name)}</div>
+    <div class="f"><span>Miete im Monat<b class="num">${eur(u.gesamt)}</b></span><span>Rückstand<b class="num">${offenText(k ? k.offen : null)}</b>${offenZeile(k)}</span></div>
     ${f && f.status !== "erledigt" ? `<div class="small" style="margin-top:8px"><span class="pill ${(FS[f.status] || ["", "info"])[1]}">Rechtsfall: ${(FS[f.status] || [f.status])[0]}</span></div>` : ""}
   </a>`; }).join("")}</div>`;
 }
@@ -592,8 +607,8 @@ function vUnit() {
   ${u.statusText ? `<div class="note-status">${esc(u.statusText)}</div>` : ""}
   <section class="card" style="margin-top:22px"><div class="trio">
       <div><div class="l">Miete im Monat</div><div class="v num">${eur(u.gesamt)}</div></div>
-      <div><div class="l">Rückstand</div><div class="v num">${offenText(k ? k.offen : null)}</div></div>
-      <div><div class="l">Kaution</div><div class="v num">${u.kaution != null ? eur(u.kaution) : "–"}</div></div>
+      <div><div class="l">Rückstand</div><div class="v num">${offenText(k ? k.offen : null)}</div>${offenZeile(k)}</div>
+      <div><div class="l">Kaution</div><div class="v num">${u.kaution != null ? eur(u.kaution) : "–"}</div>${k && k.kaution ? `<small class="oz">${esc(k.kaution)}</small>` : ""}</div>
     </div></section>
   ${f ? uFall(u, f) : ""}
   ${uAufgaben(u, tasks)}
@@ -631,11 +646,14 @@ function uZahlungen(u, k) {
   if (!k) return "";
   const m = (k.monate || []).slice().reverse(), zeig = S.monateAlle ? m : m.slice(0, 6);
   const alt = S.finanzen.mietkontoStand && S.finanzen.mietkontoStand < S.finanzen.stand;
-  const stand = v => v > 0.5 ? `<span class="danger">${eur(v)}</span>` : v < -0.5 ? `<span class="ok">${eur(-v)} Guthaben</span>` : `<span class="muted">0,00 €</span>`;
+  const voraus = (v, s) => s > 0.5 && Math.abs(-v / s - Math.round(-v / s)) < 0.01;
+  const stand = (v, s) => v > 0.5 ? `<span class="danger">${eur(v)}</span>` : v < -0.5 ? `<span class="ok">${eur(-v)} ${voraus(v, s) ? "im Voraus" : "Guthaben"}</span>` : `<span class="muted">0,00 €</span>`;
+  const jc = m.some(r => r.saldo < -0.5 && voraus(r.saldo, r.soll));
   return `<section class="card" id="sec-mietkonto"><div class="card-h"><h2>Zahlungen</h2><span class="muted small">Stand ${fmtD(alt ? S.finanzen.mietkontoStand : S.finanzen.stand)}</span></div>
     ${m.length ? `<div class="tscroll"><table class="t num"><thead><tr><th>Monat</th><th>Fällig</th><th>Gezahlt</th><th>Rückstand danach</th></tr></thead><tbody>
-    ${zeig.map(r => `<tr><td>${MONAT_KURZ(r.monat)}</td><td>${eur(r.soll)}</td><td class="${r.ist < r.soll - 0.5 ? "warn" : ""}">${eur(r.ist)}</td><td>${stand(r.saldo)}</td></tr>`).join("")}
-    </tbody></table></div>${m.length > 6 ? `<button class="link" data-monate style="margin-top:8px">${S.monateAlle ? "Weniger zeigen" : `Alle ${m.length} Monate zeigen`}</button>` : ""}` : leer("Noch keine Monate.")}
+    ${zeig.map(r => `<tr><td>${MONAT_KURZ(r.monat)}</td><td>${eur(r.soll)}</td><td class="${r.ist < r.soll - 0.5 ? "warn" : ""}">${eur(r.ist)}</td><td>${stand(r.saldo, r.soll)}</td></tr>`).join("")}
+    </tbody></table></div>${m.length > 6 ? `<button class="link" data-monate style="margin-top:8px">${S.monateAlle ? "Weniger zeigen" : `Alle ${m.length} Monate zeigen`}</button>` : ""}
+    ${jc ? `<div class="small muted" style="margin-top:10px">„Im Voraus“: Das Jobcenter überweist die Miete meist am Monatsende für den nächsten Monat.</div>` : ""}` : leer("Noch keine Monate.")}
     ${k.bk || k.kaution ? `<div class="kv" style="margin-top:16px">${k.bk ? `<div><span>Nebenkosten</span><b>${esc(k.bk)}</b></div>` : ""}${k.kaution ? `<div><span>Kaution</span><b>${esc(k.kaution)}</b></div>` : ""}</div>` : ""}</section>`;
 }
 function uVertrag(u) {
@@ -752,8 +770,8 @@ function fUeberblick(F) {
   </div>
   ${k.mieteinnahmenJahr != null ? `<section class="card satz" style="margin-top:16px">Im Jahr <b>${F.stand.slice(0, 4)}</b> bisher: Mieteinnahmen <b class="num">${eur(k.mieteinnahmenJahr)}</b>, Überschuss nach Zinsen <b class="num ${k.cashflowJahr < 0 ? "danger" : "ok"}">${eur(k.cashflowJahr)}</b>.</section>` : ""}
   <section class="card" style="margin-top:16px"><div class="card-h"><h2>Rückstand je Wohnung</h2><span class="muted small">Mieten zusammen ${eur(k.sollMonat)} im Monat</span></div>
-    ${alt ? `<div class="hint" style="margin:-4px 0 10px">Stand der Mietkonten: ${fmtD(F.mietkontoStand)}. Neuere Zahlungen sind hier noch nicht verrechnet.</div>` : ""}
-    <ul class="rows">${mk.map(({ u, k }) => `<li><div class="main click" data-href="#/wohnung/${esc(u.id)}/mietkonto"><div class="t">${esc(u.name)}</div><div class="m"><span>${esc(u.mieter)}</span><span>Miete ${eur(k.soll)}</span></div></div><div class="num" style="text-align:right;font-weight:550">${offenText(k.offen)}</div></li>`).join("")}</ul></section>
+    <div class="small muted" style="margin:-4px 0 10px">Stand ${fmtD(alt ? F.mietkontoStand : F.stand)} (letzter Kontoauszug). Rückstand = alles Fällige minus alle Zahlungen seit Januar 2026, dazu offene Nebenkosten-Nachzahlungen aus früheren Jahren.</div>
+    <ul class="rows">${mk.map(({ u, k }) => `<li><div class="main click" data-href="#/wohnung/${esc(u.id)}/mietkonto"><div class="t">${esc(u.name)}</div><div class="m"><span>${esc(u.mieter)}</span><span>Miete ${eur(k.soll)}</span></div></div><div class="num" style="text-align:right;font-weight:550">${offenText(k.offen)}${offenZeile(k)}</div></li>`).join("")}</ul></section>
   <section class="card"><div class="card-h"><h2>Die letzten 12 Monate</h2>${darf() ? `<button class="btn sm" data-excel>Master-Excel herunterladen</button>` : ""}</div>
     <div class="tscroll"><table class="t num"><thead><tr><th>Monat</th><th>Mieteinnahmen</th><th>Nebenkosten</th><th>Überschuss</th><th>Kontostand</th></tr></thead><tbody>
     ${monate.map(m => { const x = F.monate[m]; return `<tr><td>${monatName(m)}</td><td>${eur(x.miete)}</td><td>${eur(x.bk)}</td><td class="${x.cashflow < 0 ? "danger" : ""}">${eur(x.cashflow)}</td><td>${x.kontostand != null ? eur(x.kontostand) : "–"}</td></tr>`; }).join("")}
